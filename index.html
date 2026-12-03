@@ -93,6 +93,8 @@ body.locked #setup{display:none}
 #seek{flex:1;accent-color:var(--acc);height:28px;direction:ltr}
 #vol{width:90px;accent-color:#fff;direction:ltr}
 #time{font-variant-numeric:tabular-nums;white-space:nowrap;font-size:14px;direction:ltr}
+#soundBtn{position:absolute;top:14px;left:50%;transform:translateX(-50%);z-index:5;display:none;align-items:center;gap:8px;height:46px;padding:0 18px;border:0;border-radius:23px;background:var(--acc);color:#fff;font-weight:700;font-size:16px;cursor:pointer;box-shadow:0 8px 30px #0008;white-space:nowrap}
+#soundBtn.show{display:flex}
 #lockBtn{position:absolute;top:10px;left:10px;z-index:5;width:44px;height:44px;border-radius:50%;border:0;background:#ffffff14;color:#fff9;display:grid;place-items:center;cursor:pointer;touch-action:none}
 #lockBtn svg{width:20px;height:20px}
 #lockBtn .ring{position:absolute;inset:0;border-radius:50%;border:3px solid var(--acc);clip-path:inset(0 100% 0 0);transition:none}
@@ -182,6 +184,7 @@ body.locked #setup{display:none}
       <div id="coverSub"></div>
     </div>
   </div>
+  <button id="soundBtn" type="button"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M3 9v6h4l5 5V4L7 9zm18.7 1.3-1.4-1.4L18 11.2l-2.3-2.3-1.4 1.4 2.3 2.3-2.3 2.3 1.4 1.4 2.3-2.3 2.3 2.3 1.4-1.4-2.3-2.3z"/></svg> اضغط لتشغيل الصوت</button>
   <button id="lockBtn" aria-label="اضغط مطوّلًا للخروج"><span class="ring"></span><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 11V8a5 5 0 0 1 10 0v3h1a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1zm2 0h6V8a3 3 0 0 0-6 0z"/></svg></button>
   <div id="pinDlg">
     <form class="card" id="pinForm">
@@ -227,7 +230,7 @@ let cfg=null,player=null,apiReady=false,pendingStart=false,locked=false,fromLink
 
 const IS_FILE=location.protocol==='file:';
 const FILE_MSG='الصفحة مفتوحة من ملف على جهازك، ويوتيوب يرفض التشغيل بهذه الطريقة. ارفعها على GitHub Pages وافتحها من رابطها.';
-let ready=false,readyT=null;
+let ready=false,readyT=null,altHost=false;
 function loadFail(msg){pendingStart=false;showCover('replay','تعذّر تشغيل المقطع',msg)}
 function loadApi(cb){
   if(apiReady)return cb();
@@ -239,7 +242,7 @@ function loadApi(cb){
 function lock(c){
   cfg=c;locked=true;document.body.classList.add('locked');
   showCover('play','اضغط لبدء المشاهدة','');
-  history.pushState({lk:1},'',location.href);
+  arm();
   loadApi(build);
 }
 function build(){
@@ -247,16 +250,20 @@ function build(){
   const pv={controls:0,rel:0,modestbranding:1,disablekb:1,fs:0,iv_load_policy:3,playsinline:1,cc_load_policy:0,start:cfg.t||0};
   if(location.protocol.startsWith('http'))pv.origin=location.origin;
   if(cfg.list){pv.listType='playlist';pv.list=cfg.list;if(!cfg.id&&cfg.idx)pv.index=cfg.idx}
-  const opt={host:'https://www.youtube-nocookie.com',playerVars:pv,
-    events:{onReady:()=>{ready=true;clearTimeout(readyT);setIcons();if(pendingStart){pendingStart=false;play()}},onStateChange:onState,onError:onErr}};
+  // المحاولة الأولى بخادم youtube.com، وإن لم يستجب نجرّب youtube-nocookie
+  const opt={host:altHost?'https://www.youtube-nocookie.com':'https://www.youtube.com',playerVars:pv,
+    events:{onReady:()=>{ready=true;clearTimeout(readyT);setIcons();$('coverSub').textContent='';if(pendingStart){pendingStart=false;play()}},onStateChange:onState,onError:onErr}};
   ready=false;clearTimeout(readyT);
-  readyT=setTimeout(()=>{if(!ready&&locked)loadFail(IS_FILE?FILE_MSG:'لم يستجب مشغّل يوتيوب. تحقق من الاتصال ثم أعد تحميل الصفحة.')},IS_FILE?4000:12000);
+  readyT=setTimeout(()=>{if(ready||!locked)return;
+    if(IS_FILE)return loadFail(FILE_MSG);
+    if(!altHost){altHost=true;build();return}
+    loadFail('لم يستجب مشغّل يوتيوب. تحقق من الاتصال ثم أعد تحميل الصفحة.')},IS_FILE?4000:8000);
   if(cfg.id)opt.videoId=cfg.id;
   $('stage').classList.toggle('pl',!!cfg.list);
   player=new YT.Player('yt',opt);
 }
 function unlock(){
-  locked=false;clearInterval(timer);clearTimeout(readyT);ready=false;
+  locked=false;clearInterval(timer);clearTimeout(startT);$('soundBtn').classList.remove('show');clearTimeout(readyT);ready=false;
   try{navigator.keyboard&&navigator.keyboard.unlock&&navigator.keyboard.unlock()}catch(e){}
   try{player&&player.destroy()}catch(e){}player=null;$('ytWrap').innerHTML='<div id="yt"></div>';
   if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
@@ -270,7 +277,21 @@ function enterFs(){const el=$('stage');if(document.fullscreenElement||document.w
   const kl=()=>{try{navigator.keyboard&&navigator.keyboard.lock&&navigator.keyboard.lock(['Escape']).catch(()=>{})}catch(e){}};
   try{if(el.requestFullscreen)el.requestFullscreen({navigationUI:'hide'}).then(kl).catch(()=>{});else if(el.webkitRequestFullscreen)el.webkitRequestFullscreen()}catch(e){}
   try{screen.orientation&&screen.orientation.lock&&screen.orientation.lock('landscape').catch(()=>{})}catch(e){}}
-function play(){enterFs();if(ready&&player&&player.playVideo)player.playVideo();else{pendingStart=true;if(IS_FILE)loadFail(FILE_MSG);else $('coverSub').textContent='جارٍ تحميل المشغّل…'}}
+function play(){
+  enterFs();
+  if(ready&&player&&player.playVideo){player.playVideo();checkStart()}
+  else{pendingStart=true;if(IS_FILE)loadFail(FILE_MSG);else $('coverSub').textContent='جارٍ تحميل المشغّل…'}
+}
+// الجوالات قد ترفض التشغيل بالصوت دون لمسة مباشرة: نشغّل بلا صوت ونعرض زر «تشغيل الصوت»
+let startT=null;
+function checkStart(){
+  clearTimeout(startT);
+  startT=setTimeout(()=>{
+    if(!player||!player.getPlayerState)return;const s=player.getPlayerState();
+    if(s!==1&&s!==3){player.mute();player.playVideo();$('soundBtn').classList.add('show');setTimeout(setIcons,100)}
+  },1500);
+}
+function unmute(){if(!player)return;player.unMute();player.setVolume(+$('vol').value||100);$('soundBtn').classList.remove('show');setTimeout(setIcons,100)}
 function toggle(){if(!player||!player.getPlayerState)return;player.getPlayerState()===1?player.pauseVideo():play()}
 function showCover(icon,msg,sub){$('coverBtn').innerHTML=IC[icon];$('coverMsg').textContent=msg;$('coverSub').textContent=sub||'';$('cover').classList.remove('hide')}
 function onState(e){
@@ -318,10 +339,21 @@ $('fsBtn').addEventListener('click',()=>document.fullscreenElement?document.exit
 $('seek').addEventListener('input',e=>{seeking=true;const d=player&&player.getDuration?player.getDuration():0;$('time').textContent=fmt(e.target.value/1000*d)+' / '+fmt(d)});
 $('seek').addEventListener('change',e=>{seeking=false;if(player)player.seekTo(e.target.value/1000*player.getDuration(),true)});
 $('vol').addEventListener('input',e=>{if(!player)return;player.setVolume(+e.target.value);+e.target.value?player.unMute():player.mute();setTimeout(setIcons,50)});
-$('muteBtn').addEventListener('click',()=>{if(!player)return;player.isMuted()?player.unMute():player.mute();setTimeout(setIcons,50)});
+$('muteBtn').addEventListener('click',()=>{if(!player)return;player.isMuted()?unmute():player.mute();setTimeout(setIcons,50)});
+$('soundBtn').addEventListener('click',e=>{e.stopPropagation();unmute();wake()});
 
 /* ---------- منع الخروج ---------- */
-addEventListener('popstate',()=>{if(locked)history.pushState({lk:1},'',location.href)});
+/* حاجز زر الرجوع: كروم في الجوال يتخطى خطوات الرجوع المضافة دون لمسة، لذا نضيف خطوة مع كل لمسة */
+let depth=0;
+function arm(){if(!locked)return;if(depth<6){depth++;history.pushState({lk:depth},'',location.href)}}
+$('stage').addEventListener('pointerdown',arm,true);
+addEventListener('popstate',e=>{
+  if(!locked)return;
+  depth=(e.state&&e.state.lk)||0;
+  try{if(player&&player.pauseVideo)player.pauseVideo()}catch(x){}
+  showCover('play','لا يمكن الخروج من هنا','اضغط للمتابعة');
+  if(!depth)arm();
+});
 addEventListener('beforeunload',e=>{if(locked){e.preventDefault();e.returnValue=''}});
 document.addEventListener('contextmenu',e=>{if(locked)e.preventDefault()});
 document.addEventListener('dragstart',e=>{if(locked)e.preventDefault()});
